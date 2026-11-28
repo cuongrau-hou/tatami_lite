@@ -190,17 +190,22 @@ indirect enum Node: Equatable {
       guard let anc = ancestors.last(where: { $0.axis == axis && p[$0.path.count] == windowIsSecond }) else { return }
       result = result.settingRatio(at: anc.path, Node.clamp(ratio(anc.rect)))
     }
+    // An edge drag moves one edge per axis while the opposite edge stays put.
+    // Both edges moving on an axis is a move (or app size snapping), not a
+    // resize, and must not touch that axis's ratios.
     let tol: CGFloat = 2
-    if abs(frame.maxX - assigned.maxX) > tol {
+    let minX = abs(frame.minX - assigned.minX) > tol, maxX = abs(frame.maxX - assigned.maxX) > tol
+    let minY = abs(frame.minY - assigned.minY) > tol, maxY = abs(frame.maxY - assigned.maxY) > tol
+    if maxX && !minX {
       adjust(.vertical, windowIsSecond: false) { r in (frame.maxX - r.minX) / max(1, r.width - gap) }
     }
-    if abs(frame.minX - assigned.minX) > tol {
+    if minX && !maxX {
       adjust(.vertical, windowIsSecond: true) { r in (frame.minX - gap - r.minX) / max(1, r.width - gap) }
     }
-    if abs(frame.maxY - assigned.maxY) > tol {
+    if maxY && !minY {
       adjust(.horizontal, windowIsSecond: false) { r in (frame.maxY - r.minY) / max(1, r.height - gap) }
     }
-    if abs(frame.minY - assigned.minY) > tol {
+    if minY && !maxY {
       adjust(.horizontal, windowIsSecond: true) { r in (frame.minY - gap - r.minY) / max(1, r.height - gap) }
     }
     return result

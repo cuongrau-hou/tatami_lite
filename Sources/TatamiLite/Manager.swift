@@ -39,6 +39,12 @@ final class Manager {
   private var reconcilePending = false
   private var mouseDown = false
   private var dragged: WindowID?
+  /// Latest classification of the current drag (see `classify`).
+  private var dragKind = DragKind.none
+  /// WindowServer frames captured at mouse-down: the true start of a drag.
+  /// Apps that snap their size (terminals) never sit exactly on their tile,
+  /// so the tile is not a reliable baseline.
+  private var pressFrames = [CGWindowID: CGRect]()
   private var configWatcher: DispatchSourceFileSystemObject?
   private var configStamp: Date?
 
@@ -69,11 +75,16 @@ final class Manager {
       forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main
     ) { [unowned self] _ in scheduleReconcile() }
 
-    NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .leftMouseUp]) { [unowned self] event in
-      if event.type == .leftMouseDown {
+    NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .leftMouseDragged, .leftMouseUp]) { [unowned self] event in
+      switch event.type {
+      case .leftMouseDown:
         mouseDown = true
         dragged = nil
-      } else {
+        dragKind = .none
+        pressFrames = onScreenWindowFrames()
+      case .leftMouseDragged:
+        updatePreview()
+      default:
         mouseUp()
       }
     }
@@ -218,6 +229,21 @@ final class Manager {
     visible.keys.first { trees[$0]?.contains(w) == true }
   }
 
+  enum DragKind { case none, move, resize }
+
+  /// A move shifts both edges of at least one axis; a resize keeps at least
+  /// one edge fixed on every axis it changes. Comparing sizes instead fails for
+  /// apps that snap their size while moving (terminals snap to the cell grid,
+  /// and re-snap when crossing to a display with different metrics).
+  static func classify(from start: CGRect, to frame: CGRect) -> DragKind {
+    let tol: CGFloat = 2
+    let minX = abs(frame.minX - start.minX) > tol, maxX = abs(frame.maxX - start.maxX) > tol
+    let minY = abs(frame.minY - start.minY) > tol, maxY = abs(frame.maxY - start.maxY) > tol
+    if (minX && maxX) || (minY && maxY) { return .move }
+    if minX || maxX || minY || maxY { return .resize }
+    return .none
+  }
+
   static func matches(_ a: CGRect, _ b: CGRect) -> Bool {
     abs(a.minX - b.minX) <= 2 && abs(a.minY - b.minY) <= 2 && sameSize(a, b)
   }
@@ -231,6 +257,7 @@ final class Manager {
   private func mouseUp() {
     mouseDown = false
     defer { scheduleReconcile() }
+    DropPreview.shared.hide()
     let drop = dragged
     dragged = nil
     guard let w = drop, !paused else { return }
@@ -242,24 +269,66 @@ final class Manager {
       let tree = trees[source],
       let rect = visible[source]
     else { return }
-    if !Manager.sameSize(frame, assigned) {
-      trees[source] = tree.resized(w, to: frame, from: assigned, in: rect, gap: gap)
-    } else if !Manager.matches(frame, assigned) {
-      let point = Manager.mouseLocation()
-      if
-        let target = applied.first(where: { $0.key != w && $0.value.contains(point) })?.key,
-        let targetSlot = slot(of: target)
-      {
-        if targetSlot == source {
-          trees[source] = tree.swapping(w, target)
-        } else {
-          move(w, from: source, to: targetSlot, near: target)
-        }
-      } else if let targetSlot = visible.first(where: { $0.value.contains(point) })?.key, targetSlot != source {
-        move(w, from: source, to: targetSlot, near: nil)
+    let start = pressFrames[w.wid] ?? assigned
+    switch Manager.classify(from: start, to: frame) {
+    case .resize:
+      trees[source] = tree.resized(w, to: frame, from: start, in: rect, gap: gap)
+    case .move:
+      switch plan(for: w, from: source, at: Manager.mouseLocation()) {
+      case .swap(let target)?:
+        trees[source] = tree.swapping(w, target)
+      case .move(let targetSlot, let anchor)?:
+        move(w, from: source, to: targetSlot, near: anchor)
+      case nil:
+        break
       }
+    case .none:
+      break
     }
     apply(force: true)
+  }
+
+  private enum DropPlan {
+    /// Exchange tiles with a window in the same layout.
+    case swap(WindowID)
+    /// Insert into another display's layout, beside `near` when dropped on a window.
+    case move(SlotKey, near: WindowID?)
+  }
+
+  /// What releasing the mouse at `point` would do. Shared by the live preview
+  /// and the drop itself so the preview never promises a different result.
+  private func plan(for w: WindowID, from source: SlotKey, at point: CGPoint) -> DropPlan? {
+    if
+      let target = applied.first(where: { $0.key != w && $0.value.contains(point) })?.key,
+      let targetSlot = slot(of: target)
+    {
+      return targetSlot == source ? .swap(target) : .move(targetSlot, near: target)
+    }
+    if let targetSlot = visible.first(where: { $0.value.contains(point) })?.key, targetSlot != source {
+      return .move(targetSlot, near: nil)
+    }
+    return nil
+  }
+
+  /// Follow the pointer during a window move with the frame it would get.
+  private func updatePreview() {
+    guard mouseDown, !paused, dragKind == .move, let w = dragged, let source = slot(of: w) else {
+      DropPreview.shared.hide()
+      return
+    }
+    switch plan(for: w, from: source, at: Manager.mouseLocation()) {
+    case .swap(let target)?:
+      guard let frame = applied[target] else { return DropPreview.shared.hide() }
+      DropPreview.shared.show(frame, kind: .swap)
+    case .move(let targetSlot, let anchor)?:
+      guard let rect = visible[targetSlot] else { return DropPreview.shared.hide() }
+      let landing = trees[targetSlot]
+        .map { $0.inserting(w, near: anchor, in: rect, gap: gap).frames(in: rect, gap: gap)[w] } ?? rect
+      guard let landing else { return DropPreview.shared.hide() }
+      DropPreview.shared.show(landing, kind: .move)
+    case nil:
+      DropPreview.shared.hide()
+    }
   }
 
   private func move(_ w: WindowID, from source: SlotKey, to target: SlotKey, near anchor: WindowID?) {
@@ -410,6 +479,9 @@ final class Manager {
       let w = WindowID(pid: pid, wid: wid)
       if mouseDown {
         dragged = w
+        if let start = pressFrames[wid], let frame = AX.frame(element) {
+          dragKind = Manager.classify(from: start, to: frame)
+        }
         return
       }
       // App-initiated geometry change: converge back once.
