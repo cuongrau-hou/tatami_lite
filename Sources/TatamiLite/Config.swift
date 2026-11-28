@@ -1,0 +1,178 @@
+import Carbon
+import Foundation
+
+// MARK: - Command
+
+enum Command: Equatable {
+  case focus(Direction)
+  case swap(Direction)
+  case grow
+  case shrink
+  case rotate
+  case balance
+  case toggleFloat
+  case togglePause
+  case reload
+
+  init?(_ words: [String]) {
+    switch words.first {
+    case "focus": guard let d = words.dropFirst().first.flatMap(Direction.init(rawValue:)) else { return nil }; self = .focus(d)
+    case "swap": guard let d = words.dropFirst().first.flatMap(Direction.init(rawValue:)) else { return nil }; self = .swap(d)
+    case "grow": self = .grow
+    case "shrink": self = .shrink
+    case "rotate": self = .rotate
+    case "balance": self = .balance
+    case "float": self = .toggleFloat
+    case "pause": self = .togglePause
+    case "reload": self = .reload
+    default: return nil
+    }
+  }
+}
+
+// MARK: - HotKey
+
+struct HotKey: Equatable {
+  var keyCode: UInt32
+  var modifiers: UInt32
+
+  /// Parses `ctrl+alt+h`, `cmd+shift+left`, ...
+  init?(_ spec: String) {
+    var mods: UInt32 = 0
+    var key: UInt32?
+    for part in spec.lowercased().split(separator: "+").map(String.init) {
+      switch part {
+      case "ctrl", "control": mods |= UInt32(controlKey)
+      case "alt", "opt", "option": mods |= UInt32(optionKey)
+      case "shift": mods |= UInt32(shiftKey)
+      case "cmd", "command": mods |= UInt32(cmdKey)
+      default: key = HotKey.keyCodes[part]
+      }
+    }
+    guard let key else { return nil }
+    keyCode = key
+    modifiers = mods
+  }
+
+  /// ANSI key codes.
+  static let keyCodes: [String: UInt32] = [
+    "a": 0, "s": 1, "d": 2, "f": 3, "h": 4, "g": 5, "z": 6, "x": 7, "c": 8, "v": 9,
+    "b": 11, "q": 12, "w": 13, "e": 14, "r": 15, "y": 16, "t": 17, "1": 18, "2": 19,
+    "3": 20, "4": 21, "6": 22, "5": 23, "=": 24, "9": 25, "7": 26, "-": 27, "8": 28,
+    "0": 29, "o": 31, "u": 32, "i": 34, "p": 35, "return": 36, "l": 37, "j": 38,
+    "k": 40, ";": 41, ",": 43, "/": 44, "n": 45, "m": 46, ".": 47, "tab": 48,
+    "space": 49, "escape": 53, "left": 123, "right": 124, "down": 125, "up": 126,
+  ]
+}
+
+// MARK: - Config
+
+struct Config {
+  var gapInner: CGFloat = 8
+  var gapOuter: CGFloat = 8
+  /// Bundle identifiers whose windows never tile.
+  var floatingApps: Set<String> = []
+  var bindings: [(HotKey, Command)] = Config.defaultBindings
+
+  static let path = FileManager.default.homeDirectoryForCurrentUser
+    .appendingPathComponent(".config/tatami-lite/config")
+
+  static let defaultBindings: [(HotKey, Command)] = [
+    ("ctrl+alt+h", "focus west"), ("ctrl+alt+l", "focus east"),
+    ("ctrl+alt+k", "focus north"), ("ctrl+alt+j", "focus south"),
+    ("ctrl+alt+shift+h", "swap west"), ("ctrl+alt+shift+l", "swap east"),
+    ("ctrl+alt+shift+k", "swap north"), ("ctrl+alt+shift+j", "swap south"),
+    ("ctrl+alt+=", "grow"), ("ctrl+alt+-", "shrink"),
+    ("ctrl+alt+r", "rotate"), ("ctrl+alt+0", "balance"),
+    ("ctrl+alt+f", "float"), ("ctrl+alt+p", "pause"),
+    ("ctrl+alt+shift+r", "reload"),
+  ].compactMap { key, command in
+    guard let hk = HotKey(key), let cmd = Command(command.split(separator: " ").map(String.init)) else { return nil }
+    return (hk, cmd)
+  }
+
+  /// Missing file → defaults. Invalid lines are reported and skipped.
+  static func load() -> Config {
+    var config = Config()
+    guard let text = try? String(contentsOf: path, encoding: .utf8) else { return config }
+    var custom = [(HotKey, Command)]()
+    for (index, raw) in text.split(separator: "\n", omittingEmptySubsequences: false).enumerated() {
+      let line = raw.split(separator: "#", maxSplits: 1, omittingEmptySubsequences: false).first.map(String.init) ?? ""
+      let words = line.split(whereSeparator: \.isWhitespace).map(String.init)
+      guard let head = words.first else { continue }
+      switch head {
+      case "gap_inner": if let v = words.dropFirst().first.flatMap(Double.init) { config.gapInner = max(0, v); continue }
+      case "gap_outer": if let v = words.dropFirst().first.flatMap(Double.init) { config.gapOuter = max(0, v); continue }
+      case "float": if words.count == 2 { config.floatingApps.insert(words[1]); continue }
+      case "bind":
+        if words.count >= 3, let hk = HotKey(words[1]), let cmd = Command(Array(words.dropFirst(2))) {
+          custom.append((hk, cmd))
+          continue
+        }
+      default: break
+      }
+      log("config line \(index + 1) ignored: \(line)")
+    }
+    // Any `bind` line replaces the whole default keymap.
+    if !custom.isEmpty { config.bindings = custom }
+    return config
+  }
+}
+
+// MARK: - HotKeyCenter
+
+/// Global hotkeys through Carbon (no Accessibility input monitoring needed).
+final class HotKeyCenter {
+  static let shared = HotKeyCenter()
+
+  private var refs = [EventHotKeyRef]()
+  private var commands = [UInt32: Command]()
+  var handler: ((Command) -> Void)?
+
+  private init() {
+    var spec = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
+    InstallEventHandler(GetApplicationEventTarget(), { _, event, _ in
+      var id = EventHotKeyID()
+      GetEventParameter(event, EventParamName(kEventParamDirectObject), EventParamType(typeEventHotKeyID), nil,
+                        MemoryLayout<EventHotKeyID>.size, nil, &id)
+      if let command = HotKeyCenter.shared.commands[id.id] {
+        HotKeyCenter.shared.handler?(command)
+      }
+      return noErr
+    }, 1, &spec, nil, nil)
+  }
+
+  func register(_ bindings: [(HotKey, Command)]) {
+    refs.forEach { UnregisterEventHotKey($0) }
+    refs.removeAll()
+    commands.removeAll()
+    for (index, (key, command)) in bindings.enumerated() {
+      var ref: EventHotKeyRef?
+      let id = EventHotKeyID(signature: OSType(0x544C_4954), id: UInt32(index + 1)) // 'TLIT'
+      if RegisterEventHotKey(key.keyCode, key.modifiers, id, GetApplicationEventTarget(), 0, &ref) == noErr, let ref {
+        refs.append(ref)
+        commands[id.id] = command
+      } else {
+        log("hotkey \(index + 1) could not be registered (already used by another app?)")
+      }
+    }
+  }
+}
+
+private let logURL = FileManager.default.homeDirectoryForCurrentUser
+  .appendingPathComponent("Library/Logs/tatami-lite.log")
+private let logHandle: FileHandle? = {
+  if !FileManager.default.fileExists(atPath: logURL.path) {
+    FileManager.default.createFile(atPath: logURL.path, contents: nil)
+  }
+  let handle = try? FileHandle(forWritingTo: logURL)
+  _ = try? handle?.seekToEnd()
+  return handle
+}()
+
+/// Appends to ~/Library/Logs/tatami-lite.log (and stderr when run from a terminal).
+func log(_ message: String) {
+  let line = Data("\(Date().formatted(.iso8601)) \(message)\n".utf8)
+  logHandle?.write(line)
+  if isatty(STDERR_FILENO) != 0 { FileHandle.standardError.write(line) }
+}

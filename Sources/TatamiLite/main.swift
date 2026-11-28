@@ -1,0 +1,45 @@
+import AppKit
+import ApplicationServices
+
+// tatami-lite: BSP tiling for every native Desktop of every display.
+//
+//   tatami-lite            run the tiler (foreground; Ctrl-C to quit)
+//   tatami-lite --help     show usage
+
+let arguments = CommandLine.arguments.dropFirst()
+if arguments.contains("--help") || arguments.contains("-h") {
+  print("""
+  tatami-lite — automatic BSP tiling on every macOS Desktop
+
+  Usage: tatami-lite
+
+  Config: ~/.config/tatami-lite/config (optional)
+    gap_inner 8
+    gap_outer 8
+    float com.apple.systempreferences
+    bind ctrl+alt+h focus west      # focus|swap west|east|north|south
+    bind ctrl+alt+r rotate          # grow shrink rotate balance float pause reload
+
+  Mouse: drop a window on another to swap; on another display to move it;
+         drag an edge to resize.
+  """)
+  exit(0)
+}
+
+let app = NSApplication.shared
+app.setActivationPolicy(.accessory)
+
+let promptKey = kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String
+if AXIsProcessTrustedWithOptions([promptKey: true] as CFDictionary) {
+  Manager.shared.start()
+} else {
+  log("waiting for Accessibility permission (System Settings › Privacy & Security › Accessibility)")
+  // TCC posts no notification when access is granted; poll until it is.
+  Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { timer in
+    guard AXIsProcessTrusted() else { return }
+    timer.invalidate()
+    Manager.shared.start()
+  }
+}
+
+app.run()

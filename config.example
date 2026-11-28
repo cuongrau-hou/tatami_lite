@@ -1,0 +1,27 @@
+# Copy to ~/.config/tatami-lite/config, then press the "reload" hotkey
+# (or restart TatamiLite). Every line is optional.
+
+gap_inner 8
+gap_outer 8
+
+# Apps whose windows never tile.
+float com.apple.systempreferences
+float com.apple.ActivityMonitor
+
+# Any `bind` line replaces the whole default keymap.
+# Modifiers: ctrl alt shift cmd. Keys: a-z 0-9 - = , . / ; left right up down space return tab escape
+bind ctrl+alt+h       focus west
+bind ctrl+alt+l       focus east
+bind ctrl+alt+k       focus north
+bind ctrl+alt+j       focus south
+bind ctrl+alt+shift+h swap west
+bind ctrl+alt+shift+l swap east
+bind ctrl+alt+shift+k swap north
+bind ctrl+alt+shift+j swap south
+bind ctrl+alt+=       grow
+bind ctrl+alt+-       shrink
+bind ctrl+alt+r       rotate
+bind ctrl+alt+0       balance
+bind ctrl+alt+f       float
+bind ctrl+alt+p       pause
+bind ctrl+alt+shift+r reload
