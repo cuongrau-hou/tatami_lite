@@ -13,20 +13,28 @@ workspaces.
 
 ## Install
 
-Requires Xcode (any Swift 6 toolchain).
+Requires only the Command Line Tools (`xcode-select --install`); Xcode is
+optional.
 
 ```sh
-./install.sh            # build, install to ~/Applications/TatamiLite.app, launch
-./install.sh --login    # same, and start automatically at login
+git clone https://github.com/cuongrau-hou/tatami.git ~/TatamiLite
+cd ~/TatamiLite
+./install.sh --login    # build, install to ~/Applications/TatamiLite.app, start at login
+./install.sh            # same, without the login item
 ./install.sh --uninstall
 ```
+
+On first install the script creates a self-signed "Tatami Local Signing"
+identity in the login keychain (macOS may ask for your password). Signing
+with a stable identity keeps the Accessibility grant across rebuilds.
 
 Grant Accessibility to **TatamiLite** when prompted. Quit any other tiler
 (Tatami, yabai, ...) first — two tilers fight over the same windows.
 
 ## Configure
 
-Optional: copy `config.example` to `~/.config/tatami-lite/config`.
+`~/.config/tatami-lite/config` is created from `config.example` on first
+install and is never overwritten afterwards. Saving it reloads immediately.
 
 ## Default hotkeys
 

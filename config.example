@@ -1,32 +1,36 @@
-# Copy to ~/.config/tatami-lite/config, then press the "reload" hotkey
-# (or restart TatamiLite). Every line is optional.
+# TatamiLite config. install.sh copies this to ~/.config/tatami-lite/config
+# when that file does not exist yet. Saving the file reloads it immediately.
+# Every line is optional; `#` starts a comment (hex colors like #44D62C are values).
 
-gap_inner 8
-gap_outer 8
+# Space between adjacent windows (px)
+gap_inner 3
+# Space between windows and the screen edge (px)
+gap_outer 3
 
-# Outline around the focused window (border_width 0 turns it off).
-border_width 3
-border_color #4C9AFF      # #RRGGBB or #RRGGBBAA
-border_radius 12          # match your windows' corner radius
+# Outline around the focused window (border_width 0 turns it off)
+border_width 2
+border_color #44D62C   # Razer green; #RRGGBB or #RRGGBBAA (alpha)
+border_radius 12       # match your windows' corner radius
 
-# Apps whose windows never tile.
-float com.apple.systempreferences
-float com.apple.ActivityMonitor
+# Apps whose windows never tile (bundle identifiers):
+# float com.apple.systempreferences
+# float com.apple.ActivityMonitor
 
-# Any `bind` line replaces the whole default keymap.
+# Hotkeys. The built-in defaults are listed below. Uncommenting any `bind`
+# line replaces the whole default keymap, so keep every binding you want.
 # Modifiers: ctrl alt shift cmd. Keys: a-z 0-9 - = , . / ; left right up down space return tab escape
-bind ctrl+alt+h       focus west
-bind ctrl+alt+l       focus east
-bind ctrl+alt+k       focus north
-bind ctrl+alt+j       focus south
-bind ctrl+alt+shift+h swap west
-bind ctrl+alt+shift+l swap east
-bind ctrl+alt+shift+k swap north
-bind ctrl+alt+shift+j swap south
-bind ctrl+alt+=       grow
-bind ctrl+alt+-       shrink
-bind ctrl+alt+r       rotate
-bind ctrl+alt+0       balance
-bind ctrl+alt+f       float
-bind ctrl+alt+p       pause
-bind ctrl+alt+shift+r reload
+# bind ctrl+alt+h       focus west
+# bind ctrl+alt+l       focus east
+# bind ctrl+alt+k       focus north
+# bind ctrl+alt+j       focus south
+# bind ctrl+alt+shift+h swap west
+# bind ctrl+alt+shift+l swap east
+# bind ctrl+alt+shift+k swap north
+# bind ctrl+alt+shift+j swap south
+# bind ctrl+alt+=       grow
+# bind ctrl+alt+-       shrink
+# bind ctrl+alt+r       rotate
+# bind ctrl+alt+0       balance
+# bind ctrl+alt+f       float
+# bind ctrl+alt+p       pause
+# bind ctrl+alt+shift+r reload
