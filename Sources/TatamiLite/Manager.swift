@@ -41,6 +41,9 @@ final class Manager {
   private var observers = [pid_t: AXObserver]()
   private var watched = Set<WindowID>()
   private var reconcilePending = false
+  /// Windows reported destroyed but possibly still listed by AX/WindowServer
+  /// during their close animation. Excluded from the census until they vanish.
+  private var closing = Set<WindowID>()
   private var mouseDown = false
   private var dragged: WindowID?
   /// Latest classification of the current drag (see `classify`).
@@ -129,6 +132,28 @@ final class Manager {
     }
   }
 
+  /// A census after the system has caught up, e.g. once a close animation ends.
+  private func reconcileLater(_ delay: TimeInterval = 0.3) {
+    DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [unowned self] in scheduleReconcile() }
+  }
+
+  /// A window closed: drop its tile right away instead of waiting for the
+  /// census, which may still see it while it animates out.
+  private func windowDestroyed(_ element: AXUIElement) {
+    if let w = elements.first(where: { CFEqual($0.value, element) })?.key {
+      closing.insert(w)
+      elements[w] = nil
+      watched.remove(w)
+      floating.remove(w)
+      for (key, tree) in trees where tree.contains(w) { trees[key] = tree.removing(w) }
+      if focused == w { focused = nil }
+      if anchor == w { anchor = nil }
+      apply(force: false)
+    }
+    scheduleReconcile()
+    reconcileLater()
+  }
+
   // MARK: Census
 
   private func reconcile() {
@@ -143,6 +168,8 @@ final class Manager {
     let screens = Screen.all()
     guard !screens.isEmpty else { return }
     let onScreen = onScreenWindowFrames()
+    // Window ids are not reused soon; forget a closed window once it is gone.
+    closing = closing.filter { onScreen[$0.wid] != nil }
 
     var found = [WindowID: AXUIElement]()
     let me = ProcessInfo.processInfo.processIdentifier
@@ -155,6 +182,7 @@ final class Manager {
       for element in AX.windows(pid: pid) {
         guard let wid = AX.windowID(element), onScreen[wid] != nil, AX.isTileable(element) else { continue }
         let key = WindowID(pid: pid, wid: wid)
+        guard !closing.contains(key) else { continue }
         found[key] = element
         watch(key, element)
       }
@@ -576,6 +604,12 @@ final class Manager {
     switch notification {
     case kAXFocusedWindowChangedNotification:
       if let wid = AX.windowID(element) { noteFocus(WindowID(pid: pid, wid: wid)) }
+      // Some apps close a window without a destroyed notification; the focus
+      // moving to a sibling window is then the only hint.
+      reconcileLater()
+
+    case kAXUIElementDestroyedNotification:
+      windowDestroyed(element)
 
     case kAXWindowMovedNotification, kAXWindowResizedNotification:
       guard let wid = AX.windowID(element) else { return }
