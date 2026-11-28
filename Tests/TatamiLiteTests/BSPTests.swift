@@ -1,4 +1,5 @@
 import CoreGraphics
+import Foundation
 import Testing
 @testable import TatamiLite
 
@@ -176,5 +177,19 @@ struct ConfigCommentTests {
     #expect(Config.stripComment("   #indented comment") == "   ")
     #expect(Config.stripComment("gap_inner 3 #") == "gap_inner 3 ")
     #expect(Config.stripComment("border_color #4C9AFF") == "border_color #4C9AFF")
+  }
+}
+
+struct LogFileTests {
+  @Test func trimsToNewestLinesPastTheLimit() throws {
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent("tatami-lite-log-\(UUID()).log")
+    defer { try? FileManager.default.removeItem(at: url) }
+    let log = LogFile(url: url, limit: 1_000, keep: 300)
+    for i in 0 ..< 100 { log.write(Data("line \(i) xxxxxxxxxxxxxxxx\n".utf8)) }
+    let text = try String(contentsOf: url, encoding: .utf8)
+    #expect(text.utf8.count <= 1_000)
+    #expect(text.hasSuffix("line 99 xxxxxxxxxxxxxxxx\n"))
+    #expect(text.hasPrefix("line "))  // starts on a line boundary
+    #expect(!text.contains("line 0 "))
   }
 }

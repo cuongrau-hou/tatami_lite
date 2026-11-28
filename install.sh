@@ -113,7 +113,7 @@ if [[ "${1:-}" == "--login" ]]; then
   <key>ProgramArguments</key><array><string>$APP/Contents/MacOS/TatamiLite</string></array>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>
-  <key>StandardErrorPath</key><string>$HOME/Library/Logs/tatami-lite.log</string>
+  <key>StandardErrorPath</key><string>$HOME/Library/Logs/tatami-lite.crash.log</string>
 </dict>
 </plist>
 EOF

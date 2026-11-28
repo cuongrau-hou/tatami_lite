@@ -181,20 +181,63 @@ final class HotKeyCenter {
   }
 }
 
-private let logURL = FileManager.default.homeDirectoryForCurrentUser
-  .appendingPathComponent("Library/Logs/tatami-lite.log")
-private let logHandle: FileHandle? = {
-  if !FileManager.default.fileExists(atPath: logURL.path) {
-    FileManager.default.createFile(atPath: logURL.path, contents: nil)
-  }
-  let handle = try? FileHandle(forWritingTo: logURL)
-  _ = try? handle?.seekToEnd()
-  return handle
-}()
+// MARK: - Log
 
-/// Appends to ~/Library/Logs/tatami-lite.log (and stderr when run from a terminal).
+/// Append-only log at ~/Library/Logs/tatami-lite.log, capped in size: once it
+/// grows past `limit`, only the newest `keep` bytes are retained.
+final class LogFile {
+  static let shared = LogFile(
+    url: FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/tatami-lite.log")
+  )
+
+  let url: URL
+  let limit: UInt64
+  let keep: Int
+  private var handle: FileHandle?
+  private var size: UInt64 = 0
+
+  init(url: URL, limit: UInt64 = 1_000_000, keep: Int = 256_000) {
+    self.url = url
+    self.limit = limit
+    self.keep = keep
+    open()
+  }
+
+  func write(_ line: Data) {
+    handle?.write(line)
+    size += UInt64(line.count)
+    if size > limit { trim() }
+  }
+
+  private func open() {
+    if !FileManager.default.fileExists(atPath: url.path) {
+      FileManager.default.createFile(atPath: url.path, contents: nil)
+    }
+    handle = try? FileHandle(forWritingTo: url)
+    size = (try? handle?.seekToEnd()) ?? 0
+    if size > limit { trim() }
+  }
+
+  /// Keep the newest `keep` bytes, starting at a line boundary, and replace
+  /// the file atomically so a crash mid-trim cannot lose the whole log.
+  private func trim() {
+    try? handle?.close()
+    handle = nil
+    if let data = try? Data(contentsOf: url) {
+      var tail = data.suffix(keep)
+      if let newline = tail.firstIndex(of: UInt8(ascii: "\n")) {
+        tail = tail[tail.index(after: newline)...]
+      }
+      try? Data(tail).write(to: url, options: .atomic)
+    }
+    handle = try? FileHandle(forWritingTo: url)
+    size = (try? handle?.seekToEnd()) ?? 0
+  }
+}
+
+/// Appends to the log file (and stderr when run from a terminal).
 func log(_ message: String) {
   let line = Data("\(Date().formatted(.iso8601)) \(message)\n".utf8)
-  logHandle?.write(line)
+  LogFile.shared.write(line)
   if isatty(STDERR_FILENO) != 0 { FileHandle.standardError.write(line) }
 }
