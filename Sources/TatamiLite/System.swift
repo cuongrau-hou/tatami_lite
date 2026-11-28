@@ -75,16 +75,31 @@ enum AX {
     for (window, frame) in writes { setFrame(window, frame) }
   }
 
+  /// The focused window of the frontmost app. Chromium and Electron apps
+  /// (Brave, VS Code, Slack) often ignore the system-wide AX focus query, so
+  /// start from AppKit's frontmost app, ask that app directly, and finally
+  /// fall back to its frontmost on-screen window in WindowServer order.
   static func focusedWindow() -> WindowID? {
-    let system = AXUIElementCreateSystemWide()
-    guard
-      let app: AXUIElement = attribute(system, kAXFocusedApplicationAttribute),
-      let window: AXUIElement = attribute(app, kAXFocusedWindowAttribute),
-      let wid = windowID(window)
-    else { return nil }
-    var pid: pid_t = 0
-    AXUIElementGetPid(app, &pid)
-    return WindowID(pid: pid, wid: wid)
+    guard let app = NSWorkspace.shared.frontmostApplication else { return nil }
+    let pid = app.processIdentifier
+    let element = AXUIElementCreateApplication(pid)
+    AXUIElementSetMessagingTimeout(element, 0.5)
+    for name in [kAXFocusedWindowAttribute, kAXMainWindowAttribute] {
+      if let window: AXUIElement = attribute(element, name), let wid = windowID(window) {
+        return WindowID(pid: pid, wid: wid)
+      }
+    }
+    return frontmostWindow(of: pid).map { WindowID(pid: pid, wid: $0) }
+  }
+
+  /// Topmost layer-0 on-screen window owned by `pid` (WindowServer lists
+  /// windows front to back).
+  static func frontmostWindow(of pid: pid_t) -> CGWindowID? {
+    guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else { return nil }
+    for info in list where (info[kCGWindowLayer as String] as? Int) == 0 && (info[kCGWindowOwnerPID as String] as? pid_t) == pid {
+      if let id = info[kCGWindowNumber as String] as? CGWindowID { return id }
+    }
+    return nil
   }
 
   static func focus(_ window: AXUIElement, pid: pid_t) {

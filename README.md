@@ -5,8 +5,10 @@ native macOS Desktop on every display keeps its own layout; there are no
 workspaces.
 
 - New windows split the focused tile; closed windows give their space back.
-- Drop a window on another to swap them; drop it on another display to move it.
+- Drop a window on the middle of another to swap them (blue preview), or near
+  one of its edges to split it on that side (green preview). Works across displays.
 - Drag a shared edge to resize; the split ratio follows.
+- A colored border outlines the focused window (configurable, or off).
 - Dialogs, panels, fixed-size and "all Desktops" windows are left alone.
 
 ## Install

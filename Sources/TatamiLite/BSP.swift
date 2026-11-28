@@ -107,6 +107,19 @@ indirect enum Node: Equatable {
     }
   }
 
+  /// Split `target`'s tile and put `w` on `side` of it.
+  func inserting(_ w: WindowID, beside target: WindowID, side: Direction) -> Node {
+    guard let p = path(to: target) else { return self }
+    return replacing(at: p) { old in
+      switch side {
+      case .west: .split(.vertical, ratio: 0.5, first: .leaf(w), second: old)
+      case .east: .split(.vertical, ratio: 0.5, first: old, second: .leaf(w))
+      case .north: .split(.horizontal, ratio: 0.5, first: .leaf(w), second: old)
+      case .south: .split(.horizontal, ratio: 0.5, first: old, second: .leaf(w))
+      }
+    }
+  }
+
   /// Remove `w`; its sibling takes over the parent's tile. nil when empty.
   func removing(_ w: WindowID) -> Node? {
     switch self {

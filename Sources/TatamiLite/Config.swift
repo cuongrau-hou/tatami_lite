@@ -1,3 +1,4 @@
+import AppKit
 import Carbon
 import Foundation
 
@@ -70,6 +71,11 @@ struct HotKey: Equatable {
 struct Config {
   var gapInner: CGFloat = 8
   var gapOuter: CGFloat = 8
+  /// Outline around the focused window; width 0 turns it off.
+  var borderWidth: CGFloat = 3
+  var borderColor = NSColor(hex: "#4C9AFF")!
+  /// Corner radius of the window the border follows.
+  var borderRadius: CGFloat = 12
   /// Bundle identifiers whose windows never tile.
   var floatingApps: Set<String> = []
   var bindings: [(HotKey, Command)] = Config.defaultBindings
@@ -91,18 +97,34 @@ struct Config {
     return (hk, cmd)
   }
 
+  /// Strip a trailing comment. A comment starts at a `#` that begins the line
+  /// or stands alone (`gap 3  # note`); `#44D62C` is a value, not a comment.
+  static func stripComment(_ line: String) -> String {
+    let chars = Array(line)
+    for i in chars.indices where chars[i] == "#" {
+      let startsLine = chars[..<i].allSatisfy(\.isWhitespace)
+      let spaceBefore = i == 0 || chars[i - 1].isWhitespace
+      let spaceAfter = i + 1 == chars.count || chars[i + 1].isWhitespace
+      if startsLine || (spaceBefore && spaceAfter) { return String(chars[..<i]) }
+    }
+    return line
+  }
+
   /// Missing file → defaults. Invalid lines are reported and skipped.
   static func load() -> Config {
     var config = Config()
     guard let text = try? String(contentsOf: path, encoding: .utf8) else { return config }
     var custom = [(HotKey, Command)]()
     for (index, raw) in text.split(separator: "\n", omittingEmptySubsequences: false).enumerated() {
-      let line = raw.split(separator: "#", maxSplits: 1, omittingEmptySubsequences: false).first.map(String.init) ?? ""
+      let line = Config.stripComment(String(raw))
       let words = line.split(whereSeparator: \.isWhitespace).map(String.init)
       guard let head = words.first else { continue }
       switch head {
       case "gap_inner": if let v = words.dropFirst().first.flatMap(Double.init) { config.gapInner = max(0, v); continue }
       case "gap_outer": if let v = words.dropFirst().first.flatMap(Double.init) { config.gapOuter = max(0, v); continue }
+      case "border_width": if let v = words.dropFirst().first.flatMap(Double.init) { config.borderWidth = max(0, v); continue }
+      case "border_radius": if let v = words.dropFirst().first.flatMap(Double.init) { config.borderRadius = max(0, v); continue }
+      case "border_color": if let c = words.dropFirst().first.flatMap(NSColor.init(hex:)) { config.borderColor = c; continue }
       case "float": if words.count == 2 { config.floatingApps.insert(words[1]); continue }
       case "bind":
         if words.count >= 3, let hk = HotKey(words[1]), let cmd = Command(Array(words.dropFirst(2))) {

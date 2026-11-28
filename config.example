@@ -4,6 +4,11 @@
 gap_inner 8
 gap_outer 8
 
+# Outline around the focused window (border_width 0 turns it off).
+border_width 3
+border_color #4C9AFF      # #RRGGBB or #RRGGBBAA
+border_radius 12          # match your windows' corner radius
+
 # Apps whose windows never tile.
 float com.apple.systempreferences
 float com.apple.ActivityMonitor

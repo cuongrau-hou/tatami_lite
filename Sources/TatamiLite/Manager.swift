@@ -33,6 +33,10 @@ final class Manager {
   private var written = [WindowID: CGRect]()
   private var floating = Set<WindowID>()
   private var focused: WindowID?
+  /// Where the next new window splits: the most recently focused window that
+  /// was already tiled. A new window is focused as soon as it opens, before it
+  /// has a tile, so the live focus alone cannot anchor its own insertion.
+  private var anchor: WindowID?
   private var paused = false
   private var observers = [pid_t: AXObserver]()
   private var watched = Set<WindowID>()
@@ -46,6 +50,7 @@ final class Manager {
   /// so the tile is not a reliable baseline.
   private var pressFrames = [CGWindowID: CGRect]()
   private var configWatcher: DispatchSourceFileSystemObject?
+  private var configFileWatcher: DispatchSourceFileSystemObject?
   private var configStamp: Date?
 
   private var gap: CGFloat { config.gapInner }
@@ -59,11 +64,13 @@ final class Manager {
       NSWorkspace.didActivateApplicationNotification,
       NSWorkspace.didHideApplicationNotification,
       NSWorkspace.didUnhideApplicationNotification,
-      NSWorkspace.activeSpaceDidChangeNotification,
       NSWorkspace.didWakeNotification,
     ]
     for name in reconcileOn {
       center.addObserver(forName: name, object: nil, queue: .main) { [unowned self] _ in scheduleReconcile() }
+    }
+    center.addObserver(forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main) { [unowned self] _ in
+      spaceChanged()
     }
     center.addObserver(forName: NSWorkspace.didTerminateApplicationNotification, object: nil, queue: .main) { [unowned self] note in
       if let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication {
@@ -94,6 +101,22 @@ final class Manager {
     watchConfig()
     log("started: \(config.bindings.count) hotkeys, gaps \(Int(config.gapInner))/\(Int(config.gapOuter))")
     reconcile()
+  }
+
+  /// macOS reports a Desktop switch only after the swipe animation ends. Put
+  /// the border on the new Desktop's focused window first (one cheap query),
+  /// then run the full census.
+  private func spaceChanged() {
+    let start = ContinuousClock.now
+    FocusBorder.shared.hide()
+    if let current = AX.focusedWindow() { noteFocus(current) }
+    let border = ContinuousClock.now - start
+    reconcile()
+    log("space changed: border \(Manager.ms(border)), census \(Manager.ms(ContinuousClock.now - start - border))")
+  }
+
+  static func ms(_ d: Duration) -> String {
+    "\(Int((Double(d.components.attoseconds) / 1e15).rounded()) + Int(d.components.seconds) * 1000)ms"
   }
 
   /// Coalesce bursts of events into one pass on the next run-loop turn.
@@ -138,7 +161,13 @@ final class Manager {
     }
     elements = found
     watched.formIntersection(found.keys)
-    if let current = AX.focusedWindow() { focused = current }
+    if let current = AX.focusedWindow() {
+      noteFocus(current)
+    } else {
+      // Desktop or a window-less app is focused.
+      focused = nil
+      FocusBorder.shared.hide()
+    }
 
     // Surfaces shown right now.
     var shown = [SlotKey: CGRect]()
@@ -172,8 +201,10 @@ final class Manager {
     }
     let claimed = Set(members.values.joined())
     for (key, rect) in shown {
-      trees[key] = Manager.reconcile(trees[key], members: members[key] ?? [], anchor: focused, in: rect, gap: gap)
+      trees[key] = Manager.reconcile(trees[key], members: members[key] ?? [], anchor: anchor, in: rect, gap: gap)
     }
+    // The window that just opened now has a tile; the next one splits it.
+    if let focused { noteFocus(focused) }
     // A window that moved here from a hidden Desktop must not leave a hole there.
     for (key, tree) in trees where shown[key] == nil {
       let moved = Set(tree.windows).intersection(claimed)
@@ -184,8 +215,12 @@ final class Manager {
   }
 
   /// Drop windows that left the surface; insert new ones beside the focus.
+  /// Drop windows that left the surface; each new window splits `anchor`,
+  /// then becomes the anchor for the next one. A burst of new windows (an app
+  /// restoring its session) therefore spirals like windows opened one by one.
   static func reconcile(_ tree: Node?, members: [WindowID], anchor: WindowID?, in rect: CGRect, gap: CGFloat) -> Node? {
     var tree = tree
+    var anchor = anchor
     let stale = Set(tree?.windows ?? []).subtracting(members)
     if !stale.isEmpty { tree = tree?.removing(stale) }
     for w in members where !(tree?.contains(w) ?? false) {
@@ -194,6 +229,7 @@ final class Manager {
       } else {
         tree = .leaf(w)
       }
+      anchor = w
     }
     return tree
   }
@@ -223,6 +259,21 @@ final class Manager {
     written = written.filter { frames[$0.key] != nil }
     corrected = corrected.filter { frames[$0.key] == $0.value }
     applied = frames
+    refreshBorder()
+  }
+
+  private func noteFocus(_ w: WindowID) {
+    focused = w
+    if trees.values.contains(where: { $0.contains(w) }) { anchor = w }
+    refreshBorder()
+  }
+
+  /// Outline the focused window; hidden while a drag is in progress.
+  private func refreshBorder() {
+    guard dragged == nil, let w = focused else { return FocusBorder.shared.hide() }
+    let frame = elements[w].flatMap(AX.frame) ?? onScreenWindowFrames()[w.wid]
+    guard let frame else { return FocusBorder.shared.hide() }
+    FocusBorder.shared.show(around: w.wid, frame: frame, config: config)
   }
 
   private func slot(of w: WindowID) -> SlotKey? {
@@ -274,13 +325,8 @@ final class Manager {
     case .resize:
       trees[source] = tree.resized(w, to: frame, from: start, in: rect, gap: gap)
     case .move:
-      switch plan(for: w, from: source, at: Manager.mouseLocation()) {
-      case .swap(let target)?:
-        trees[source] = tree.swapping(w, target)
-      case .move(let targetSlot, let anchor)?:
-        move(w, from: source, to: targetSlot, near: anchor)
-      case nil:
-        break
+      if let plan = plan(for: w, from: source, at: Manager.mouseLocation()) {
+        for (key, tree) in outcome(of: plan, for: w, from: source) { trees[key] = tree }
       }
     case .none:
       break
@@ -289,54 +335,87 @@ final class Manager {
   }
 
   private enum DropPlan {
-    /// Exchange tiles with a window in the same layout.
-    case swap(WindowID)
-    /// Insert into another display's layout, beside `near` when dropped on a window.
-    case move(SlotKey, near: WindowID?)
+    /// Dropped on the middle of another window: exchange tiles.
+    case swap(WindowID, in: SlotKey)
+    /// Dropped near an edge of another window: split it on that side.
+    case insert(beside: WindowID, side: Direction, in: SlotKey)
+    /// Dropped on empty space of another display's layout.
+    case append(SlotKey)
   }
 
-  /// What releasing the mouse at `point` would do. Shared by the live preview
-  /// and the drop itself so the preview never promises a different result.
+  /// Edge zones cover the outer quarter of a window on each side; the middle
+  /// half swaps. Returns the edge to split on, or nil for a swap.
+  static func dropZone(_ point: CGPoint, in frame: CGRect) -> Direction? {
+    let left = (point.x - frame.minX) / max(1, frame.width)
+    let top = (point.y - frame.minY) / max(1, frame.height)
+    let edges: [(Direction, CGFloat)] = [(.west, left), (.east, 1 - left), (.north, top), (.south, 1 - top)]
+    let nearest = edges.min { $0.1 < $1.1 }!
+    return nearest.1 < 0.25 ? nearest.0 : nil
+  }
+
+  /// What releasing the mouse at `point` would do.
   private func plan(for w: WindowID, from source: SlotKey, at point: CGPoint) -> DropPlan? {
     if
-      let target = applied.first(where: { $0.key != w && $0.value.contains(point) })?.key,
+      let (target, frame) = applied.first(where: { $0.key != w && $0.value.contains(point) }),
       let targetSlot = slot(of: target)
     {
-      return targetSlot == source ? .swap(target) : .move(targetSlot, near: target)
+      if let side = Manager.dropZone(point, in: frame) {
+        return .insert(beside: target, side: side, in: targetSlot)
+      }
+      return .swap(target, in: targetSlot)
     }
     if let targetSlot = visible.first(where: { $0.value.contains(point) })?.key, targetSlot != source {
-      return .move(targetSlot, near: nil)
+      return .append(targetSlot)
     }
     return nil
   }
 
+  /// The trees a plan produces. The live preview and the drop both use this,
+  /// so the preview never promises a different result.
+  private func outcome(of plan: DropPlan, for w: WindowID, from source: SlotKey) -> [SlotKey: Node?] {
+    var result = [SlotKey: Node?]()
+    switch plan {
+    case .swap(let target, let targetSlot):
+      // `swapping` maps both ids, so it also works across two trees.
+      result[source] = trees[source]?.swapping(w, target)
+      if targetSlot != source { result[targetSlot] = trees[targetSlot]?.swapping(w, target) }
+    case .insert(let target, let side, let targetSlot):
+      let without = trees[source]?.removing(w)
+      result[source] = without
+      let base = targetSlot == source ? without : trees[targetSlot]
+      result[targetSlot] = base?.inserting(w, beside: target, side: side)
+    case .append(let targetSlot):
+      result[source] = trees[source]?.removing(w)
+      if let tree = trees[targetSlot], let rect = visible[targetSlot] {
+        result[targetSlot] = tree.inserting(w, near: nil, in: rect, gap: gap)
+      } else {
+        result[targetSlot] = .leaf(w)
+      }
+    }
+    return result
+  }
+
   /// Follow the pointer during a window move with the frame it would get.
   private func updatePreview() {
-    guard mouseDown, !paused, dragKind == .move, let w = dragged, let source = slot(of: w) else {
+    guard
+      mouseDown, !paused, dragKind == .move,
+      let w = dragged,
+      let source = slot(of: w),
+      let plan = plan(for: w, from: source, at: Manager.mouseLocation())
+    else {
       DropPreview.shared.hide()
       return
     }
-    switch plan(for: w, from: source, at: Manager.mouseLocation()) {
-    case .swap(let target)?:
-      guard let frame = applied[target] else { return DropPreview.shared.hide() }
-      DropPreview.shared.show(frame, kind: .swap)
-    case .move(let targetSlot, let anchor)?:
-      guard let rect = visible[targetSlot] else { return DropPreview.shared.hide() }
-      let landing = trees[targetSlot]
-        .map { $0.inserting(w, near: anchor, in: rect, gap: gap).frames(in: rect, gap: gap)[w] } ?? rect
-      guard let landing else { return DropPreview.shared.hide() }
-      DropPreview.shared.show(landing, kind: .move)
-    case nil:
-      DropPreview.shared.hide()
-    }
-  }
-
-  private func move(_ w: WindowID, from source: SlotKey, to target: SlotKey, near anchor: WindowID?) {
-    trees[source] = trees[source]?.removing(w)
-    if let tree = trees[target], let rect = visible[target] {
-      trees[target] = tree.inserting(w, near: anchor, in: rect, gap: gap)
+    let changed = outcome(of: plan, for: w, from: source)
+    let landing = changed.lazy.compactMap { key, tree -> CGRect? in
+      guard let tree, let rect = self.visible[key] else { return nil }
+      return tree.frames(in: rect, gap: self.gap)[w]
+    }.first
+    guard let landing else { return DropPreview.shared.hide() }
+    if case .swap = plan {
+      DropPreview.shared.show(landing, kind: .swap)
     } else {
-      trees[target] = .leaf(w)
+      DropPreview.shared.show(landing, kind: .move)
     }
   }
 
@@ -352,27 +431,51 @@ final class Manager {
     config = Config.load()
     HotKeyCenter.shared.register(config.bindings)
     log("config reloaded: gaps \(Int(config.gapInner))/\(Int(config.gapOuter)), \(config.bindings.count) hotkeys")
+    FocusBorder.shared.hide()
     scheduleReconcile()
   }
 
-  /// Reload automatically when the config file is saved. Editors replace the
-  /// file atomically, so watch the directory and compare modification dates.
+  /// Reload automatically when the config file is saved. Some editors replace
+  /// the file (a directory event), others write it in place (a file event),
+  /// so watch both and compare modification dates to skip duplicates.
   private func watchConfig() {
     let directory = Config.path.deletingLastPathComponent()
     try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
     configStamp = Manager.modificationDate(Config.path)
-    let fd = open(directory.path, O_EVTONLY)
-    guard fd >= 0 else { return }
-    let source = DispatchSource.makeFileSystemObjectSource(fileDescriptor: fd, eventMask: .write, queue: .main)
-    source.setEventHandler { [unowned self] in
-      let stamp = Manager.modificationDate(Config.path)
-      guard stamp != configStamp else { return }
-      configStamp = stamp
-      reloadConfig()
+    configWatcher = Manager.watch(directory.path, events: .write) { [unowned self] in
+      // A replaced file is a new inode: re-arm the file watcher on it.
+      watchConfigFile()
+      configChanged()
     }
+    watchConfigFile()
+  }
+
+  private func watchConfigFile() {
+    configFileWatcher?.cancel()
+    configFileWatcher = Manager.watch(Config.path.path, events: [.write, .extend, .delete, .rename]) { [unowned self] in
+      configChanged()
+    }
+  }
+
+  private func configChanged() {
+    let stamp = Manager.modificationDate(Config.path)
+    guard stamp != configStamp else { return }
+    configStamp = stamp
+    reloadConfig()
+  }
+
+  private static func watch(
+    _ path: String,
+    events: DispatchSource.FileSystemEvent,
+    handler: @escaping () -> Void
+  ) -> DispatchSourceFileSystemObject? {
+    let fd = open(path, O_EVTONLY)
+    guard fd >= 0 else { return nil }
+    let source = DispatchSource.makeFileSystemObjectSource(fileDescriptor: fd, eventMask: events, queue: .main)
+    source.setEventHandler(handler: handler)
     source.setCancelHandler { close(fd) }
     source.resume()
-    configWatcher = source
+    return source
   }
 
   private static func modificationDate(_ url: URL) -> Date? {
@@ -399,7 +502,7 @@ final class Manager {
       break
     }
     guard let f = AX.focusedWindow() ?? focused else { return }
-    focused = f
+    noteFocus(f)
 
     if command == .toggleFloat {
       if floating.remove(f) == nil {
@@ -415,7 +518,7 @@ final class Manager {
       // Focus may cross to another display, so search every visible tile.
       if let n = neighbor(of: f, direction, frames: applied), let element = elements[n] {
         AX.focus(element, pid: n.pid)
-        focused = n
+        noteFocus(n)
       }
       return
     }
@@ -472,13 +575,14 @@ final class Manager {
   fileprivate func handle(_ element: AXUIElement, _ notification: String, pid: pid_t) {
     switch notification {
     case kAXFocusedWindowChangedNotification:
-      if let wid = AX.windowID(element) { focused = WindowID(pid: pid, wid: wid) }
+      if let wid = AX.windowID(element) { noteFocus(WindowID(pid: pid, wid: wid)) }
 
     case kAXWindowMovedNotification, kAXWindowResizedNotification:
       guard let wid = AX.windowID(element) else { return }
       let w = WindowID(pid: pid, wid: wid)
       if mouseDown {
         dragged = w
+        FocusBorder.shared.hide()
         if let start = pressFrames[wid], let frame = AX.frame(element) {
           dragKind = Manager.classify(from: start, to: frame)
         }
