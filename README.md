@@ -18,6 +18,12 @@ workspaces.
 - A menu bar icon shows whether tiling runs (grid) or is paused, and offers
   pause/resume, balance, rotate, grow/shrink, float, the config, the log and quit.
 
+![Each new window splits the focused tile](docs/images/tiling.svg)
+
+![Drag a window onto another to swap or split](docs/images/drag-drop.svg)
+
+<p align="center"><img src="docs/images/menu-bar.svg" alt="TatamiLite menu bar menu" width="560"></p>
+
 ## Requirements
 
 - macOS 14 (Sonoma) or later on Apple Silicon. Intel Macs are not supported.
