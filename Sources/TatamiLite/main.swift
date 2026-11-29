@@ -17,6 +17,7 @@ if arguments.contains("--help") || arguments.contains("-h") {
     gap_inner 8
     gap_outer 8
     float com.apple.systempreferences
+    log off                         # stop writing ~/Library/Logs/tatami-lite.log
     bind ctrl+alt+h focus west      # focus|swap west|east|north|south
     bind ctrl+alt+r rotate          # grow shrink rotate balance float pause reload
 
@@ -25,6 +26,10 @@ if arguments.contains("--help") || arguments.contains("-h") {
   """)
   exit(0)
 }
+
+// Apply `log off` before the first log line below (Manager reloads the
+// config and reports invalid lines itself).
+_ = Config.load(report: false)
 
 // One instance only: a login item and the install.sh LaunchAgent (or a
 // second launch from Finder) must not run two tilers at once.

@@ -78,6 +78,8 @@ struct Config {
   var borderRadius: CGFloat = 12
   /// Bundle identifiers whose windows never tile.
   var floatingApps: Set<String> = []
+  /// `log off` stops writing ~/Library/Logs/tatami-lite.log.
+  var logging = true
   var bindings: [(HotKey, Command)] = Config.defaultBindings
 
   static let path = FileManager.default.homeDirectoryForCurrentUser
@@ -111,10 +113,16 @@ struct Config {
   }
 
   /// Missing file → defaults. Invalid lines are reported and skipped.
-  static func load() -> Config {
+  /// Also applies the `log` setting, before reporting, so `log off` silences
+  /// the report too.
+  static func load(report: Bool = true) -> Config {
     var config = Config()
-    guard let text = try? String(contentsOf: path, encoding: .utf8) else { return config }
+    guard let text = try? String(contentsOf: path, encoding: .utf8) else {
+      loggingEnabled = config.logging
+      return config
+    }
     var custom = [(HotKey, Command)]()
+    var ignored = [String]()
     for (index, raw) in text.split(separator: "\n", omittingEmptySubsequences: false).enumerated() {
       let line = Config.stripComment(String(raw))
       let words = line.split(whereSeparator: \.isWhitespace).map(String.init)
@@ -126,6 +134,8 @@ struct Config {
       case "border_radius": if let v = words.dropFirst().first.flatMap(Double.init) { config.borderRadius = max(0, v); continue }
       case "border_color": if let c = words.dropFirst().first.flatMap(NSColor.init(hex:)) { config.borderColor = c; continue }
       case "float": if words.count == 2 { config.floatingApps.insert(words[1]); continue }
+      case "log":
+        if words.count == 2, words[1] == "on" || words[1] == "off" { config.logging = words[1] == "on"; continue }
       case "bind":
         if words.count >= 3, let hk = HotKey(words[1]), let cmd = Command(Array(words.dropFirst(2))) {
           custom.append((hk, cmd))
@@ -133,10 +143,12 @@ struct Config {
         }
       default: break
       }
-      log("config line \(index + 1) ignored: \(line)")
+      ignored.append("config line \(index + 1) ignored: \(line)")
     }
     // Any `bind` line replaces the whole default keymap.
     if !custom.isEmpty { config.bindings = custom }
+    loggingEnabled = config.logging
+    if report { ignored.forEach(log) }
     return config
   }
 }
@@ -235,8 +247,13 @@ final class LogFile {
   }
 }
 
+/// Set from the config's `log on|off`; when false nothing is written and the
+/// log file is never opened.
+var loggingEnabled = true
+
 /// Appends to the log file (and stderr when run from a terminal).
 func log(_ message: String) {
+  guard loggingEnabled else { return }
   let line = Data("\(Date().formatted(.iso8601)) \(message)\n".utf8)
   LogFile.shared.write(line)
   if isatty(STDERR_FILENO) != 0 { FileHandle.standardError.write(line) }

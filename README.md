@@ -16,7 +16,7 @@ workspaces.
 - A colored border outlines the focused window (configurable, or off).
 - Dialogs, panels, fixed-size and "all Desktops" windows are left alone.
 - A menu bar icon shows whether tiling runs (grid) or is paused, and offers
-  pause/resume, balance, rotate, grow/shrink, float, the config, the log and quit.
+  pause/resume, balance, rotate, grow/shrink, float, the config and quit.
 
 ![Each new window splits the focused tile](docs/images/tiling.svg)
 
@@ -105,9 +105,10 @@ yabai, Amethyst, Rectangle/Magnet snapping, and turn off Stage Manager
 install Xcode 16+ or run `softwareupdate --list` and install the latest
 Command Line Tools.
 
-**Looking at the log.** Run `open ~/Library/Logs/tatami-lite.log` (Finder hides
-`~/Library`), or use **Open Log** in the menu bar item. The log holds window
-ids and layout events only and is capped at 1 MB. Crashes are written to
+**Looking at the log.** Logging is on unless `~/.config/tatami-lite/config`
+says `log off`. Run `open ~/Library/Logs/tatami-lite.log` (Finder hides
+`~/Library`). The log holds window ids and layout events only and is capped
+at 1 MB. Crashes are written to
 `~/Library/Logs/tatami-lite.crash.log`.
 
 **Pausing or quitting.** Use the menu bar item, or `ctrl+alt+p` to pause.

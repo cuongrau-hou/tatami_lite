@@ -12,6 +12,11 @@ border_width 2
 border_color #44D62C   # Razer green; #RRGGBB or #RRGGBBAA (alpha)
 border_radius 12       # match your windows' corner radius
 
+# Logging: `log on` writes events to ~/Library/Logs/tatami-lite.log
+# (open it with: open ~/Library/Logs/tatami-lite.log); `log off` stops it.
+# Logging is on by default. Change the line and save; it applies immediately.
+# log off
+
 # Apps whose windows never tile (bundle identifiers):
 # float com.apple.systempreferences
 # float com.apple.ActivityMonitor

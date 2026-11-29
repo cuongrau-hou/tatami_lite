@@ -6,7 +6,7 @@ import UniformTypeIdentifiers
 // MARK: - StatusMenu
 
 /// Menu bar item: shows whether tiling runs and offers the hotkey commands,
-/// the config and the log with the mouse. Commands act on the focused window
+/// and the config with the mouse. Commands act on the focused window
 /// of the frontmost app; opening this menu does not activate TatamiLite, so
 /// that focus is kept.
 final class StatusMenu: NSObject, NSMenuDelegate {
@@ -97,7 +97,6 @@ final class StatusMenu: NSObject, NSMenuDelegate {
 
     menu.addItem(action("Open Config", #selector(openConfig)))
     menu.addItem(command("Reload Config", .reload, enabled: running))
-    menu.addItem(action("Open Log", #selector(openLog)))
     menu.addItem(.separator())
 
     menu.addItem(loginItem())
@@ -221,10 +220,6 @@ final class StatusMenu: NSObject, NSMenuDelegate {
     } else {
       NSWorkspace.shared.open(url)
     }
-  }
-
-  @objc private func openLog() {
-    NSWorkspace.shared.open(LogFile.shared.url)
   }
 
   @objc private func quit() {
