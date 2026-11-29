@@ -18,11 +18,15 @@ enum AX {
     return value as? T
   }
 
-  static func windows(pid: pid_t) -> [AXUIElement] {
+  /// nil when the app did not answer (busy, launching), which is not the
+  /// same as answering that it has no windows.
+  static func windows(pid: pid_t) -> [AXUIElement]? {
     let app = AXUIElementCreateApplication(pid)
     // A hung app must not stall the daemon for long.
     AXUIElementSetMessagingTimeout(app, 0.5)
-    return attribute(app, kAXWindowsAttribute) ?? []
+    var value: CFTypeRef?
+    guard AXUIElementCopyAttributeValue(app, kAXWindowsAttribute as CFString, &value) == .success else { return nil }
+    return (value as? [AXUIElement]) ?? []
   }
 
   /// Standard, non-minimized, resizable windows are tiled; everything else
@@ -30,6 +34,14 @@ enum AX {
   static func isTileable(_ window: AXUIElement) -> Bool {
     guard (attribute(window, kAXSubroleAttribute) as String?) == (kAXStandardWindowSubrole as String) else { return false }
     if (attribute(window, kAXMinimizedAttribute) as Bool?) == true { return false }
+    // Open/Save panels and other dialogs report a standard subrole and are
+    // resizable, but are modal or cannot be minimized. Tiling one squeezes
+    // it below its minimum size, so it spills out of its tile.
+    if (attribute(window, kAXModalAttribute) as Bool?) == true { return false }
+    guard
+      let minimize: AXUIElement = attribute(window, kAXMinimizeButtonAttribute),
+      (attribute(minimize, kAXEnabledAttribute) as Bool?) != false
+    else { return false }
     var settable: DarwinBoolean = false
     guard AXUIElementIsAttributeSettable(window, kAXSizeAttribute as CFString, &settable) == .success else { return false }
     return settable.boolValue
@@ -201,4 +213,19 @@ func onScreenWindowFrames() -> [CGWindowID: CGRect] {
     out[id] = rect
   }
   return out
+}
+
+/// On-screen layer-0 windows with their owner, in WindowServer order.
+func onScreenWindowList() -> [(id: CGWindowID, pid: pid_t, frame: CGRect)] {
+  guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else { return [] }
+  return list.compactMap { info in
+    guard
+      (info[kCGWindowLayer as String] as? Int) == 0,
+      let id = info[kCGWindowNumber as String] as? CGWindowID,
+      let pid = info[kCGWindowOwnerPID as String] as? pid_t,
+      let bounds = info[kCGWindowBounds as String] as? NSDictionary,
+      let rect = CGRect(dictionaryRepresentation: bounds)
+    else { return nil }
+    return (id, pid, rect)
+  }
 }

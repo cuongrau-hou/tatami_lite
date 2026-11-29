@@ -27,10 +27,13 @@ final class Manager {
   /// Windows already corrected once toward their current tile. A window that
   /// cannot take its tile (minimum size) must not cause a write loop.
   private var corrected = [WindowID: CGRect]()
-  /// Target most recently requested per window. An unforced pass never
-  /// re-requests the same target: if the system clamped it (minimum size,
-  /// menu bar), writing it again on every event only makes windows jump.
-  private var written = [WindowID: CGRect]()
+  /// Target most recently requested per window and how often it was sent.
+  /// An app can drop a write (Chromium while it is being activated), so an
+  /// unforced pass re-sends a target that did not land, but only a few
+  /// times: if the system clamped it (minimum size, menu bar), writing it
+  /// again on every event only makes windows jump.
+  private var written = [WindowID: (frame: CGRect, sent: Int)]()
+  private static let maxSends = 3
   private var floating = Set<WindowID>()
   private var focused: WindowID?
   /// Where the next new window splits: the most recently focused window that
@@ -39,6 +42,8 @@ final class Manager {
   private var anchor: WindowID?
   private var paused = false
   private var observers = [pid_t: AXObserver]()
+  /// Failed subscription attempts per app still launching (see `observe`).
+  private var observeAttempts = [pid_t: Int]()
   private var watched = Set<WindowID>()
   private var reconcilePending = false
   /// Windows reported destroyed but possibly still listed by AX/WindowServer
@@ -55,6 +60,14 @@ final class Manager {
   private var configWatcher: DispatchSourceFileSystemObject?
   private var configFileWatcher: DispatchSourceFileSystemObject?
   private var configStamp: Date?
+  private var vanishTimer: Timer?
+  /// Tiled window temporarily given its whole surface because an attached
+  /// sheet (an Open/Save panel) does not fit on screen. macOS centres a sheet
+  /// on its parent and it cannot move on its own, so a narrow tile near a
+  /// display edge pushes the sheet's buttons off screen.
+  private var sheetZoom: WindowID?
+  /// The dialog that caused `sheetZoom`; the zoom lasts while it is shown.
+  private var sheetDialog: CGWindowID?
 
   private var gap: CGFloat { config.gapInner }
 
@@ -62,8 +75,13 @@ final class Manager {
 
   func start() {
     let center = NSWorkspace.shared.notificationCenter
+    // A launched app shows its first window some time after the launch
+    // notification, so keep looking for a moment.
+    center.addObserver(forName: NSWorkspace.didLaunchApplicationNotification, object: nil, queue: .main) { [unowned self] _ in
+      scheduleReconcile()
+      settle()
+    }
     let reconcileOn: [Notification.Name] = [
-      NSWorkspace.didLaunchApplicationNotification,
       NSWorkspace.didActivateApplicationNotification,
       NSWorkspace.didHideApplicationNotification,
       NSWorkspace.didUnhideApplicationNotification,
@@ -77,9 +95,13 @@ final class Manager {
     }
     center.addObserver(forName: NSWorkspace.didTerminateApplicationNotification, object: nil, queue: .main) { [unowned self] note in
       if let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication {
-        stopObserving(app.processIdentifier)
+        let pid = app.processIdentifier
+        stopObserving(pid)
+        // Its windows may still be listed while they fade out: drop them now.
+        forget(elements.keys.filter { $0.pid == pid })
       }
       scheduleReconcile()
+      reconcileLater()
     }
     NotificationCenter.default.addObserver(
       forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main
@@ -102,6 +124,7 @@ final class Manager {
     HotKeyCenter.shared.handler = { [unowned self] command in run(command) }
     HotKeyCenter.shared.register(config.bindings)
     watchConfig()
+    watchVanishing()
     log("started: \(config.bindings.count) hotkeys, gaps \(Int(config.gapInner))/\(Int(config.gapOuter))")
     reconcile()
   }
@@ -137,21 +160,54 @@ final class Manager {
     DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [unowned self] in scheduleReconcile() }
   }
 
+  /// A new window becomes visible, standard and listed by WindowServer at
+  /// different moments after it is created. Re-run the census a few times so
+  /// it is tiled without waiting for an unrelated event (such as a click).
+  /// Extra passes are cheap: unchanged windows are not written.
+  private func settle() {
+    for delay in [0.05, 0.15, 0.3, 0.6, 1.2] { reconcileLater(delay) }
+  }
+
+  /// Apps that keep running after their window is closed (Chromium,
+  /// Electron) often send no destroyed notification, and nothing else
+  /// follows. Poll WindowServer, which is cheap, for tiled windows that left
+  /// the screen, and run the census only when one did.
+  private func watchVanishing() {
+    vanishTimer = Timer.scheduledTimer(withTimeInterval: 0.2, repeats: true) { [unowned self] _ in
+      guard !mouseDown, !paused, !elements.isEmpty else { return }
+      if sheetZoom != nil { updateSheetZoom() }
+      let onScreen = onScreenWindowFrames()
+      if elements.keys.contains(where: { onScreen[$0.wid] == nil }) { scheduleReconcile() }
+    }
+    // Let macOS batch this wakeup with others to save power.
+    vanishTimer?.tolerance = 0.05
+  }
+
   /// A window closed: drop its tile right away instead of waiting for the
   /// census, which may still see it while it animates out.
   private func windowDestroyed(_ element: AXUIElement) {
     if let w = elements.first(where: { CFEqual($0.value, element) })?.key {
-      closing.insert(w)
+      forget([w])
+    }
+    scheduleReconcile()
+    // The neighbours' new frames are re-checked (and re-sent if dropped).
+    settle()
+  }
+
+  /// Remove closed windows from every layout and retile at once.
+  private func forget(_ gone: [WindowID]) {
+    guard !gone.isEmpty else { return }
+    let set = Set(gone)
+    closing.formUnion(set)
+    for w in set {
       elements[w] = nil
       watched.remove(w)
       floating.remove(w)
-      for (key, tree) in trees where tree.contains(w) { trees[key] = tree.removing(w) }
-      if focused == w { focused = nil }
-      if anchor == w { anchor = nil }
-      apply(force: false)
     }
-    scheduleReconcile()
-    reconcileLater()
+    for (key, tree) in trees where !set.isDisjoint(with: tree.windows) { trees[key] = tree.removing(set) }
+    if let f = focused, set.contains(f) { focused = nil }
+    if let a = anchor, set.contains(a) { anchor = nil }
+    apply(force: false)
   }
 
   // MARK: Census
@@ -179,13 +235,31 @@ final class Manager {
       let pid = app.processIdentifier
       observe(pid)
       if let bundle = app.bundleIdentifier, config.floatingApps.contains(bundle) { continue }
-      for element in AX.windows(pid: pid) {
+      let knows = elements.keys.contains { $0.pid == pid }
+      var listed = AX.windows(pid: pid)
+      // An empty answer for an app with tiled windows is read twice: it is
+      // either a real close (drop at once, before the close animation ends)
+      // or a momentary glitch.
+      if listed?.isEmpty == true, knows { listed = AX.windows(pid: pid) }
+      guard let axWindows = listed else {
+        // The app did not answer. Keep its known windows that WindowServer
+        // still shows, or one failed read drops them until the next event.
+        for (key, element) in elements where key.pid == pid && onScreen[key.wid] != nil && !closing.contains(key) {
+          found[key] = element
+        }
+        continue
+      }
+      for element in axWindows {
         guard let wid = AX.windowID(element), onScreen[wid] != nil, AX.isTileable(element) else { continue }
         let key = WindowID(pid: pid, wid: wid)
         guard !closing.contains(key) else { continue }
         found[key] = element
         watch(key, element)
       }
+    }
+    let added = Set(found.keys).subtracting(elements.keys), removed = Set(elements.keys).subtracting(found.keys)
+    if !added.isEmpty || !removed.isEmpty {
+      log("windows +\(added.map { "\($0.pid)/\($0.wid)" }) -\(removed.map { "\($0.pid)/\($0.wid)" })")
     }
     elements = found
     watched.formIntersection(found.keys)
@@ -239,6 +313,7 @@ final class Manager {
       if !moved.isEmpty { trees[key] = tree.removing(moved) }
     }
     visible = shown
+    updateSheetZoom(apply: false)
     apply(force: false)
   }
 
@@ -271,14 +346,18 @@ final class Manager {
       guard let tree = trees[key] else { continue }
       frames.merge(tree.frames(in: rect, gap: gap)) { first, _ in first }
     }
+    if let w = sheetZoom, let key = slot(of: w), let rect = visible[key], frames[w] != nil {
+      frames[w] = rect
+    }
     let current = onScreenWindowFrames()
     var writesByPID = [pid_t: [(AXUIElement, CGRect)]]()
     for (w, frame) in frames {
       guard let element = elements[w] else { continue }
       let inPlace = current[w.wid].map { Manager.matches($0, frame) } ?? false
-      guard force || (!inPlace && written[w] != frame) else { continue }
+      let sent = written[w].map { $0.frame == frame ? $0.sent : 0 } ?? 0
+      guard force || (!inPlace && sent < Manager.maxSends) else { continue }
       writesByPID[w.pid, default: []].append((element, frame))
-      written[w] = frame
+      written[w] = (frame, force ? 1 : sent + 1)
     }
     for (pid, writes) in writesByPID { AX.setFrames(pid: pid, writes) }
     if !writesByPID.isEmpty {
@@ -288,6 +367,37 @@ final class Manager {
     corrected = corrected.filter { frames[$0.key] == $0.value }
     applied = frames
     refreshBorder()
+  }
+
+  /// Zoom a tiled window while a dialog centred on it (an Open/Save panel)
+  /// spills off its display; restore its tile once the dialog is gone.
+  /// Detected through WindowServer: such panels are often not listed among
+  /// the app's AX windows.
+  private func updateSheetZoom(apply applyNow: Bool = true) {
+    let shown = onScreenWindowList()
+    var next: (window: WindowID, dialog: CGWindowID)?
+    if let w = sheetZoom, let d = sheetDialog, elements[w] != nil, shown.contains(where: { $0.id == d }) {
+      next = (w, d)
+    } else if let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier {
+      let tracked = Set(elements.keys.map(\.wid))
+      let screens = Screen.all()
+      for dialog in shown where dialog.pid == pid && !tracked.contains(dialog.id) {
+        let center = CGPoint(x: dialog.frame.midX, y: dialog.frame.midY)
+        guard
+          let parent = applied.first(where: { $0.key.pid == pid && $0.value.contains(center) })?.key,
+          let key = slot(of: parent),
+          let area = screens.first(where: { $0.uuid == key.display })?.workArea,
+          !area.insetBy(dx: -2, dy: -2).contains(dialog.frame)
+        else { continue }
+        next = (parent, dialog.id)
+        break
+      }
+    }
+    guard next?.window != sheetZoom || next?.dialog != sheetDialog else { return }
+    log(next == nil ? "dialog closed: restoring tile" : "dialog does not fit: zooming its window")
+    sheetZoom = next?.window
+    sheetDialog = next?.dialog
+    if applyNow { apply(force: true) }
   }
 
   private func noteFocus(_ w: WindowID) {
@@ -335,7 +445,9 @@ final class Manager {
 
   private func mouseUp() {
     mouseDown = false
-    defer { scheduleReconcile() }
+    // A click may close a window (its close button) whose app stays running
+    // and reports nothing; look again once the close has gone through.
+    defer { scheduleReconcile(); settle() }
     DropPreview.shared.hide()
     let drop = dragged
     dragged = nil
@@ -567,20 +679,42 @@ final class Manager {
 
   // MARK: Accessibility notifications
 
+  /// Subscribe to an app's window notifications. Right after launch an app
+  /// often cannot accept the subscription yet; keep the observer only once
+  /// it succeeds, and retry on a timer, or the app's new windows would go
+  /// unnoticed until some unrelated event.
   private func observe(_ pid: pid_t) {
     guard observers[pid] == nil else { return }
     var observer: AXObserver?
     guard AXObserverCreate(pid, axCallback, &observer) == .success, let observer else { return }
     let app = AXUIElementCreateApplication(pid)
+    AXUIElementSetMessagingTimeout(app, 0.5)
     let refcon = UnsafeMutableRawPointer(bitPattern: Int(pid))
-    for name in [kAXWindowCreatedNotification, kAXFocusedWindowChangedNotification] {
-      AXObserverAddNotification(observer, app, name as CFString, refcon)
+    let done: Set<AXError> = [.success, .notificationAlreadyRegistered, .notificationUnsupported]
+    for name in [kAXWindowCreatedNotification, kAXFocusedWindowChangedNotification, kAXSheetCreatedNotification] {
+      let result = AXObserverAddNotification(observer, app, name as CFString, refcon)
+      guard !done.contains(result) else { continue }
+      let attempt = observeAttempts[pid, default: 0] + 1
+      observeAttempts[pid] = attempt
+      guard attempt > 20 else {
+        // The next census calls observe(pid) again.
+        reconcileLater(0.25)
+        return
+      }
+      // Give up (about 5 s): keep what subscribed so a hung app does not
+      // stall every census with timed-out retries.
+      log("cannot observe pid \(pid): AXError \(result.rawValue)")
     }
     CFRunLoopAddSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(observer), .defaultMode)
     observers[pid] = observer
+    if observeAttempts.removeValue(forKey: pid) != nil {
+      // Windows may have opened while the subscription was failing.
+      settle()
+    }
   }
 
   private func stopObserving(_ pid: pid_t) {
+    observeAttempts[pid] = nil
     guard let observer = observers.removeValue(forKey: pid) else { return }
     CFRunLoopRemoveSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(observer), .defaultMode)
     watched = watched.filter { $0.pid != pid }
@@ -605,8 +739,19 @@ final class Manager {
     case kAXFocusedWindowChangedNotification:
       if let wid = AX.windowID(element) { noteFocus(WindowID(pid: pid, wid: wid)) }
       // Some apps close a window without a destroyed notification; the focus
-      // moving to a sibling window is then the only hint.
+      // moving to a sibling window is then the only hint. The close animation
+      // can outlast the first check, so look again a little later.
       reconcileLater()
+      reconcileLater(1.0)
+
+    case kAXSheetCreatedNotification:
+      // The sheet is positioned a moment after it is created.
+      updateSheetZoom()
+      settle()
+
+    case kAXWindowCreatedNotification:
+      scheduleReconcile()
+      settle()
 
     case kAXUIElementDestroyedNotification:
       windowDestroyed(element)
