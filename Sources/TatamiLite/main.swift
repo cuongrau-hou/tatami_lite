@@ -26,6 +26,16 @@ if arguments.contains("--help") || arguments.contains("-h") {
   exit(0)
 }
 
+// One instance only: a login item and the install.sh LaunchAgent (or a
+// second launch from Finder) must not run two tilers at once.
+if let id = Bundle.main.bundleIdentifier,
+   NSRunningApplication.runningApplications(withBundleIdentifier: id)
+     .contains(where: { $0.processIdentifier != ProcessInfo.processInfo.processIdentifier })
+{
+  log("another TatamiLite is already running; exiting")
+  exit(0)
+}
+
 let app = NSApplication.shared
 app.setActivationPolicy(.accessory)
 StatusMenu.shared.install()

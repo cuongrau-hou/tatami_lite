@@ -1,5 +1,6 @@
 import AppKit
 import Carbon
+import ServiceManagement
 import UniformTypeIdentifiers
 
 // MARK: - StatusMenu
@@ -99,6 +100,9 @@ final class StatusMenu: NSObject, NSMenuDelegate {
     menu.addItem(action("Open Log", #selector(openLog)))
     menu.addItem(.separator())
 
+    menu.addItem(loginItem())
+    menu.addItem(.separator())
+
     let quit = action("Quit TatamiLite", #selector(quit))
     quit.keyEquivalent = "q"
     menu.addItem(quit)
@@ -118,6 +122,34 @@ final class StatusMenu: NSObject, NSMenuDelegate {
       StatusMenu.decorate(item, with: key)
     }
     return item
+  }
+
+  /// "Start at Login" through SMAppService (installs from a DMG). An
+  /// install made with `install.sh --login` uses a LaunchAgent instead; that
+  /// one is shown checked and left to the script, so the app never starts twice.
+  private func loginItem() -> NSMenuItem {
+    let item = action("Start at Login", #selector(toggleLogin))
+    if StatusMenu.hasLaunchAgent {
+      item.state = .on
+      item.isEnabled = false
+      item.toolTip = "Managed by install.sh --login"
+      return item
+    }
+    switch SMAppService.mainApp.status {
+    case .enabled: item.state = .on
+    case .requiresApproval:
+      item.state = .mixed
+      item.toolTip = "Waiting for approval in System Settings › General › Login Items"
+    default: item.state = .off
+    }
+    return item
+  }
+
+  private static var hasLaunchAgent: Bool {
+    let id = Bundle.main.bundleIdentifier ?? "dev.local.tatami-lite"
+    let agent = FileManager.default.homeDirectoryForCurrentUser
+      .appendingPathComponent("Library/LaunchAgents/\(id).plist")
+    return FileManager.default.fileExists(atPath: agent.path)
   }
 
   private func action(_ title: String, _ selector: Selector) -> NSMenuItem {
@@ -149,11 +181,39 @@ final class StatusMenu: NSObject, NSMenuDelegate {
     refresh()
   }
 
+  @objc private func toggleLogin() {
+    let service = SMAppService.mainApp
+    do {
+      switch service.status {
+      case .enabled:
+        try service.unregister()
+        log("start at login: off")
+      case .requiresApproval:
+        SMAppService.openSystemSettingsLoginItems()
+      default:
+        try service.register()
+        log("start at login: \(service.status == .enabled ? "on" : "needs approval")")
+        if service.status == .requiresApproval { SMAppService.openSystemSettingsLoginItems() }
+      }
+    } catch {
+      log("start at login failed: \(error.localizedDescription)")
+      let alert = NSAlert()
+      alert.messageText = "Could not change Start at Login"
+      alert.informativeText = error.localizedDescription
+      alert.runModal()
+    }
+  }
+
   @objc private func openConfig() {
     let url = Config.path
     if !FileManager.default.fileExists(atPath: url.path) {
+      // First use: start from the documented example shipped in the bundle.
       try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-      FileManager.default.createFile(atPath: url.path, contents: Data("# See config.example\n".utf8))
+      if let example = Bundle.main.url(forResource: "config", withExtension: "example") {
+        try? FileManager.default.copyItem(at: example, to: url)
+      } else {
+        FileManager.default.createFile(atPath: url.path, contents: Data("# See config.example\n".utf8))
+      }
     }
     // The file has no extension: open it in the default text editor.
     if let editor = NSWorkspace.shared.urlForApplication(toOpen: .plainText) {

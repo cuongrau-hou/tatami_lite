@@ -18,10 +18,31 @@ workspaces.
 - A menu bar icon shows whether tiling runs (grid) or is paused, and offers
   pause/resume, balance, rotate, grow/shrink, float, the config, the log and quit.
 
-## Install
+## Requirements
 
-Requires only the Command Line Tools (`xcode-select --install`); Xcode is
-optional.
+- macOS 14 (Sonoma) or later, Apple Silicon or Intel.
+- Swift 6 toolchain: Xcode 16+ or the Command Line Tools 16+
+  (`xcode-select --install`). Xcode itself is optional. Check with
+  `swift --version`.
+- Tested on macOS 27 (Apple Silicon).
+- Building from source (below) needs the Swift toolchain; installing from a
+  DMG does not.
+
+## Install from a DMG
+
+1. Download `TatamiLite-<version>.dmg` from the Releases page, open it and
+   drag **TatamiLite** onto **Applications**.
+2. Open TatamiLite. macOS blocks the first launch because the app is not
+   signed with an Apple Developer ID. Open **System Settings › Privacy &
+   Security**, scroll down, click **Open Anyway** and confirm. This is needed
+   once per downloaded version.
+3. Allow **TatamiLite** under **Privacy & Security › Accessibility** when asked.
+4. Optional: menu bar icon › **Start at Login**.
+
+To uninstall, quit it from the menu bar, turn off Start at Login first if it
+is on, and move the app to the Trash.
+
+## Install from source
 
 ```sh
 git clone https://github.com/cuongrau-hou/tatami_lite.git ~/TatamiLite
@@ -55,6 +76,50 @@ install and is never overwritten afterwards. Saving it reloads immediately.
 | ctrl+alt+f | toggle floating for the focused window |
 | ctrl+alt+p | pause / resume tiling |
 | ctrl+alt+shift+r | reload `~/.config/tatami-lite/config` |
+
+## Troubleshooting
+
+**Windows do not tile / nothing happens.** TatamiLite needs Accessibility
+access. Open System Settings › Privacy & Security › Accessibility and turn
+**TatamiLite** on. If it is already on but tiling still does not work, remove
+it with the − button, then run `./install.sh --login` again and grant access
+when asked.
+
+**A hotkey does nothing.** Another app may already own that shortcut. The log
+then shows `hotkey N could not be registered`. Pick other keys with `bind`
+lines in `~/.config/tatami-lite/config` (see `config.example`). On non-US
+keyboard layouts (JIS, AZERTY, QWERTZ) keys such as `=`, `-` and `0` may sit
+elsewhere; bind letters instead.
+
+**Windows jump or fight back.** Quit other window managers first: Tatami,
+yabai, Amethyst, Rectangle/Magnet snapping, and turn off Stage Manager
+(Control Center › Stage Manager). Two tilers move the same windows.
+
+**Building fails with "Swift tools version 6.0".** The toolchain is too old;
+install Xcode 16+ or run `softwareupdate --list` and install the latest
+Command Line Tools.
+
+**Looking at the log.** Run `open ~/Library/Logs/tatami-lite.log` (Finder hides
+`~/Library`), or use **Open Log** in the menu bar item. The log holds window
+ids and layout events only and is capped at 1 MB. Crashes are written to
+`~/Library/Logs/tatami-lite.crash.log`.
+
+**Pausing or quitting.** Use the menu bar item, or `ctrl+alt+p` to pause.
+`./install.sh --uninstall` removes the app and its login item.
+
+## Make a DMG
+
+```sh
+scripts/make-dmg.sh       # → dist/TatamiLite-<version>.dmg
+```
+
+The version comes from `VERSION`. The DMG holds the app, an Applications
+shortcut, `LICENSE.txt`, `NOTICE.md` and install notes. Build it from a
+committed, pushed state: AGPL-3.0 requires the matching source to be
+available to everyone who receives the DMG (the script warns about
+uncommitted changes). The app is signed with this Mac's "Tatami Local
+Signing" identity; keep signing releases with the same identity so users keep
+their Accessibility grant across updates.
 
 ## Develop
 
