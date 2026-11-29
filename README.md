@@ -10,6 +10,8 @@ workspaces.
 - Drag a shared edge to resize; the split ratio follows.
 - A colored border outlines the focused window (configurable, or off).
 - Dialogs, panels, fixed-size and "all Desktops" windows are left alone.
+- A menu bar icon shows whether tiling runs (grid) or is paused, and offers
+  pause/resume, balance, rotate, grow/shrink, float, the config, the log and quit.
 
 ## Install
 

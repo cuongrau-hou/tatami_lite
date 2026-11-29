@@ -41,6 +41,8 @@ final class Manager {
   /// has a tile, so the live focus alone cannot anchor its own insertion.
   private var anchor: WindowID?
   private var paused = false
+  private(set) var isRunning = false
+  var isPaused: Bool { paused }
   private var observers = [pid_t: AXObserver]()
   /// Failed subscription attempts per app still launching (see `observe`).
   private var observeAttempts = [pid_t: Int]()
@@ -74,6 +76,8 @@ final class Manager {
   // MARK: Lifecycle
 
   func start() {
+    isRunning = true
+    defer { StatusMenu.shared.refresh() }
     let center = NSWorkspace.shared.notificationCenter
     // A launched app shows its first window some time after the launch
     // notification, so keep looking for a moment.
@@ -632,6 +636,7 @@ final class Manager {
     case .togglePause:
       paused.toggle()
       log(paused ? "paused" : "resumed")
+      StatusMenu.shared.refresh()
       if !paused {
         // Windows were moved freely while paused; retile all of them.
         written.removeAll()

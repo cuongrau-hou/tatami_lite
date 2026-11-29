@@ -71,6 +71,10 @@ stop
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS"
 cp "$BIN" "$APP/Contents/MacOS/TatamiLite"
+# App icon, shown in System Settings (Accessibility) and Finder.
+# Regenerate with: swift scripts/make-icon.swift Resources/AppIcon.icns
+mkdir -p "$APP/Contents/Resources"
+cp Resources/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
 cat > "$APP/Contents/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -79,6 +83,7 @@ cat > "$APP/Contents/Info.plist" <<EOF
   <key>CFBundleIdentifier</key><string>$BUNDLE_ID</string>
   <key>CFBundleName</key><string>TatamiLite</string>
   <key>CFBundleExecutable</key><string>TatamiLite</string>
+  <key>CFBundleIconFile</key><string>AppIcon</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>0.1</string>
   <key>LSMinimumSystemVersion</key><string>14.0</string>
@@ -101,6 +106,10 @@ if [[ ! -e "$CONFIG" ]]; then
   cp config.example "$CONFIG"
   echo "Created $CONFIG from config.example"
 fi
+
+# Make Finder and System Settings pick up the (new) icon.
+touch "$APP"
+/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$APP" 2>/dev/null || true
 
 if [[ "${1:-}" == "--login" ]]; then
   mkdir -p "$(dirname "$AGENT")"

@@ -28,6 +28,7 @@ if arguments.contains("--help") || arguments.contains("-h") {
 
 let app = NSApplication.shared
 app.setActivationPolicy(.accessory)
+StatusMenu.shared.install()
 
 let promptKey = kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String
 if AXIsProcessTrustedWithOptions([promptKey: true] as CFDictionary) {
