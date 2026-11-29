@@ -20,7 +20,7 @@ workspaces.
 
 ## Requirements
 
-- macOS 14 (Sonoma) or later, Apple Silicon or Intel.
+- macOS 14 (Sonoma) or later on Apple Silicon. Intel Macs are not supported.
 - Swift 6 toolchain: Xcode 16+ or the Command Line Tools 16+
   (`xcode-select --install`). Xcode itself is optional. Check with
   `swift --version`.
