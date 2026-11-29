@@ -1,6 +1,11 @@
 # TatamiLite
 
-A minimal, UI-less BSP tiler derived from Tatami's every-Desktop mode. Every
+> **Unofficial derivative of [Tatami](https://github.com/PangMo5/Tatami) by
+> PangMo5 and contributors.** Not affiliated with or endorsed by the Tatami
+> project — for the full-featured original, see its repository. Credits and
+> license details are in [NOTICE.md](NOTICE.md).
+
+A minimal BSP tiler derived from Tatami's every-Desktop mode. Every
 native macOS Desktop on every display keeps its own layout; there are no
 workspaces.
 
@@ -19,7 +24,7 @@ Requires only the Command Line Tools (`xcode-select --install`); Xcode is
 optional.
 
 ```sh
-git clone https://github.com/cuongrau-hou/tatami.git ~/TatamiLite
+git clone https://github.com/cuongrau-hou/tatami_lite.git ~/TatamiLite
 cd ~/TatamiLite
 ./install.sh --login    # build, install to ~/Applications/TatamiLite.app, start at login
 ./install.sh            # same, without the login item
@@ -58,4 +63,14 @@ swift build && swift test
 swift run TatamiLite      # foreground; Ctrl-C to quit (grant Accessibility to your terminal)
 ```
 
-License: AGPL-3.0-only (derived from Tatami).
+## Credits & license
+
+- Based on [Tatami](https://github.com/PangMo5/Tatami) — Copyright 2026
+  PangMo5 and contributors, AGPL-3.0-only. Please support and star the
+  original project.
+- BSP tiling model adapted (via Tatami) from
+  [yabai](https://github.com/koekeishiya/yabai) by koekeishiya, MIT License.
+- Modifications by cuongrau; see [NOTICE.md](NOTICE.md) and the git history.
+
+TatamiLite is free software under the [GNU AGPL v3.0 only](LICENSE), the same
+license as Tatami. It comes with no warranty.
